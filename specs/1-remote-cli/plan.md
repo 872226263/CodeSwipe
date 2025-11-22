@@ -1,0 +1,209 @@
+# Implementation Plan: Remote CLI Control via Mobile (CodeSwipe MVP)
+
+**Branch**: `[1-remote-cli]` | **Date**: 2025-11-21 | **Spec**: [spec.md](spec.md)
+**Input**: Feature specification from `/specs/1-remote-cli/spec.md`
+
+**Note**: This template is filled in by the `/speckit.plan` command. See `.specify/templates/commands/plan.md` for the execution workflow.
+
+## Summary
+
+Build a developer tool that allows remote control of Claude Code CLI via mobile app. The system consists of a Python-based Host Agent that wraps terminal commands with PTY, detects Claude Code's numbered prompts (1/2/3), and communicates with a Flutter mobile app via WebSocket. The mobile app displays decision cards in a 3D stack with gesture-based controls (swipe right=1, long-press right=2, swipe left=3, swipe up=archive), enabling developers to approve, remember, or skip operations remotely.
+
+**Why this matters**: Developers often step away from their desks during long-running operations. CodeSwipe allows them to respond to Claude Code prompts from their mobile device, preventing workflow interruption and enabling flexible work patterns.
+
+## Technical Context
+
+**Language/Version**: Python 3.11+ (Host Agent), Dart/Flutter 3.x (Mobile Client)
+**Orientation**: Mobile app uses portrait mode only (no landscape support)
+**Primary Dependencies**:
+- Host: pty (process control), asyncio & websockets (communication), click (CLI), qrcode (QR generation), pexpect (interactive process control and prompt detection via regex patterns)
+- Mobile: Flutter WebSocket client, provider (state management), Flutter SDK GestureDetector (swipe gestures - right, long-press right, left, up), json_annotation
+**Storage**: WebSocket in-memory queues, JSON protocol messages
+**Prompt Detection**: Uses pexpect with regex patterns to detect Claude Code stop signals (numbered options 1/2/3) plus 15-second output silence as fallback
+**Testing**: pytest (Agent), Flutter Test (Mobile)
+**Target Platform**: Linux/macOS server (Agent), iOS 14+/Android 8+ (Mobile)
+**Project Type**: mobile + backend
+**Performance Goals**: Prompt detection <100ms, Mobile notification <500ms, WebSocket latency <50ms
+**Portrait Mode Only**: Mobile app uses portrait orientation (no landscape support)
+**Constraints**: PTY must not block stdin/stdout, WebSocket must maintain <2% disconnect rate, Fallback to manual input within 1s on disconnect
+**Scale/Scope**: Supports 10+ concurrent sessions (each with single developer), 10-20 concurrent decision cards per session, WebSocket connection to single mobile device per session
+
+**Multi-Session Support**:
+- WebSocket server must handle 10+ concurrent connections
+- Each session maintains independent state (card queue, connection status, session color)
+- QR code generation must create unique tokens for each session
+- PTY process spawning must be thread-safe and isolated per session
+- Session cleanup on disconnect (garbage collection of stale sessions after 24h)
+
+## Constitution Check
+
+**Constitution Version**: 1.1.0 | **Feature Branch**: 1-remote-cli
+
+### Principle I - FIFO Processing: ✅ PASS
+**Rationale**: System processes Claude Code prompts in strict sequence order. WebSocket messages use sequence numbers for FIFO enforcement. Implementation will maintain ordered queue on both host and mobile.
+
+### Principle II - Mission Control (Decision Cards): ✅ PASS
+**Rationale**: Design uses decision card architecture with front surface displaying: operation title, decision type indicator (optimal/remember/skip), impact scope. Detailed information accessible via tap. No information overload. Matches "Mission Control" metaphor perfectly.
+
+### Principle III - Transparent Wrapper Pattern: ✅ PASS
+**Rationale**: Host Agent uses non-intrusive PTY wrapper that allows physical keyboard override at any time. When WebSocket disconnects, system falls back to standard terminal passthrough within 1 second. Physical keyboard input always takes precedence over remote interactions.
+
+### Principle IV - Decision-Only Card Stack: ✅ PASS
+**Rationale**: ONLY decision cards are used, generated exclusively when Claude Code requires user decisions (presents numbered options 1, 2, 3). Interface layout includes persistent status bar and 3D card stack. Gestures directly map to Claude Code options: swipe right=1, long-press right=2, swipe left=3, swipe up=archive, tap=detail. Front surface displays concise information. Cards remain until processed, no timeout. All requirements met.
+
+### Principle V - WebSocket State Synchronization: ✅ PASS
+**Rationale**: System uses WebSocket with JSON message format. State synchronization includes full payload on connection plus delta updates. Event ordering uses message sequence numbers for FIFO enforcement. Heartbeat ping/pong every 30 seconds. Reconnection with exponential backoff. Decision card protocol transmits complete objects with front surface and content data. Card order preserved exactly as generated by host agent. Host state (terminal output) strictly synchronized to mobile view.
+
+**Overall Assessment**: All constitutional principles are satisfied. No violations detected. Feature design aligns with governance requirements.
+
+## Project Structure
+
+### Documentation (this feature)
+
+```text
+specs/1-remote-cli/
+├── spec.md              # Feature specification
+├── plan.md              # This file
+├── checklists/
+│   └── requirements.md  # Spec quality checklist
+├── research.md          # Phase 0: Technical research and decisions
+├── data-model.md        # Phase 1: Entity definitions and relationships
+├── contracts/           # Phase 1: API/OpenAPI schemas
+│   ├── websocket-messages.yaml
+│   └── rest-api.yaml
+├── quickstart.md        # Phase 1: Setup and usage guide
+└── technical-guides/    # Phase 1: Detailed implementation guides
+    └── prompt-detection.md
+```
+
+### Source Code (repository root)
+
+```text
+# Host Agent (Python)
+host-agent/
+├── src/
+│   ├── codeswipe/
+│   │   ├── __init__.py
+│   │   ├── cli.py              # Click CLI interface
+│   │   ├── main.py             # Entry point
+│   │   ├── state_machine.py    # Passthrough/Interception modes
+│   │   ├── websocket_server.py # WebSocket server (asyncio)
+│   │   ├── pty_wrapper.py      # PTY process spawning and control
+│   │   ├── prompt_detector.py  # Claude Code pattern matching
+│   │   ├── qr_generator.py     # QR code generation
+│   │   ├── session_manager.py  # Multi-session state management
+│   │   └── models/
+│   │       ├── __init__.py
+│   │       ├── session.py      # Session entity
+│   │       ├── decision_card.py
+│   │       └── message.py      # WebSocket message formats
+│   └── tests/
+│       ├── __init__.py
+│       ├── test_prompt_detection.py
+│       ├── test_websocket_server.py
+│       ├── test_pty_wrapper.py
+│       └── test_session_manager.py
+├── pyproject.toml      # Poetry dependencies
+├── poetry.lock
+└── README.md
+
+# Mobile Client (Flutter)
+mobile-client/
+├── lib/
+│   ├── main.dart
+│   ├── models/
+│   │   ├── session.dart
+│   │   ├── decision_card.dart
+│   │   └── web_socket_message.dart
+│   ├── services/
+│   │   ├── web_socket_service.dart
+│   │   ├── session_manager.dart
+│   │   └── gesture_handler.dart
+│   ├── providers/
+│   │   └── card_stack_provider.dart
+│   ├── screens/
+│   │   ├── main_screen.dart      # Status bar + card stack
+│   │   └── detail_screen.dart    # Detailed card view
+│   ├── widgets/
+│   │   ├── decision_card.dart    # Card widget
+│   │   ├── status_bar.dart       # Top status bar
+│   │   └── archived_view.dart    # Archived cards view
+│   └── utils/
+│       ├── colors.dart           # Session color schemes
+│       └── constants.dart
+├── test/
+│   ├── widget_test.dart
+│   └── unit_test.dart
+├── pubspec.yaml
+└── README.md
+
+# Common Protocol Definitions
+protocol/
+└── messages.json    # Shared message format definitions
+```
+
+**Structure Decision**: Dual-project structure with separate Python host agent and Flutter mobile client. Protocol definitions shared via JSON schema. Clear separation of concerns with independent testing, deployment, and versioning.
+
+## Complexity Tracking
+
+No constitutional violations detected. Design follows all 5 principles. Complexity is justified by requirements:
+
+| Complexity | Justification | Why Simpler Alternative Rejected |
+|------------|--------------|----------------------------------|
+| Multi-session WebSocket server | Required for 10+ concurrent users | Single-session would limit scalability |
+| Dual-language stack (Python + Dart) | Python best for PTY/CLI, Flutter best for mobile UI | Single language would compromise on platform capabilities |
+| State machine for PTY modes | Required for transparent fallback on disconnect | Simple passthrough-only would lose remote control value |
+| Gesture recognition system | Core feature requirement (Tinder-like interface) | Button UI would be slower and less intuitive |
+
+## Phase 0: Research & Unknowns
+
+### Research Areas (NEEDS CLARIFICATION)
+
+1. **PTY cross-platform compatibility**: How to handle PTY differences between Linux/macOS and Windows?
+   - **Research focus**: Find Windows equivalent to pty module or alternative approach
+
+2. **Claude Code prompt detection patterns**: What regex patterns reliably detect "1. option, 2. option, 3. option" format?
+   - **Research focus**: Test against actual Claude Code output samples
+
+3. **Flutter gesture detection accuracy**: How to reliably detect long-press vs tap vs swipe gestures?
+   - **Research focus**: Best practices for Flutter gesture recognition, conflict resolution
+
+4. **WebSocket reconnection strategy**: What is optimal exponential backoff algorithm for mobile scenarios?
+   - **Research focus**: Industry-standard reconnection patterns, mobile network considerations
+
+5. **Session color scheme algorithm**: How to generate visually distinct light colors randomly?
+   - **Research focus**: Color theory, perceptual difference algorithms
+
+# Mobile Client (Flutter)
+mobile-client/
+├── lib/
+│   ├── main.dart
+│   ├── models/
+│   │   ├── session.dart
+│   │   ├── decision_card.dart
+│   │   └── web_socket_message.dart
+│   ├── services/
+│   │   ├── web_socket_service.dart
+│   │   ├── session_manager.dart
+│   │   └── gesture_handler.dart
+│   ├── providers/
+│   │   └── card_stack_provider.dart
+│   ├── screens/
+│   │   ├── main_screen.dart      # Status bar + card stack
+│   │   ├── detail_screen.dart    # Detailed card view
+│   │   └── archived_screen.dart  # 2x2 grid of archived cards (scaled down)
+│   ├── widgets/
+│   │   ├── decision_card.dart    # Card widget (main view)
+│   │   ├── small_decision_card.dart # Archived view (scaled down)
+│   │   ├── status_bar.dart       # Top status bar
+│   │   └── archived_grid.dart    # 2x2 grid layout widget
+│   └── utils/
+│       ├── colors.dart           # Session color schemes
+│       └── constants.dart
+├── test/
+│   ├── widget_test.dart
+│   └── unit_test.dart
+├── pubspec.yaml
+└── README.md
+```
+
